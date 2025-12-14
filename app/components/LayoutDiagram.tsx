@@ -877,7 +877,7 @@ export default function LayoutDiagram({
                         strokeWidth={1 / transform.k}
                         rx={2 / transform.k}
                         style={{ cursor: getResizeCursor(handle) }}
-                        onMouseDown={(e) => handleZoneResizeStart(e, zone.id, handle, zone.boundary)}
+                        onPointerDown={(e) => handleZoneResizeStart(e, zone.id, handle, zone.boundary)}
                       />
                     );
                   })}
