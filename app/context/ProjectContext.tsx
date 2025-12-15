@@ -17,6 +17,7 @@ import type {
   ProjectResults,
   CoverageMode,
   Point2D,
+  Rectangle,
   SpeakerPositionOverride,
   SubwooferPositionOverride,
 } from "@/lib/types";
@@ -74,7 +75,10 @@ type ProjectAction =
   | { type: "CONVERT_UNITS"; payload: Units }
   | { type: "UPDATE_SPEAKER_POSITION"; payload: { zoneId: string; speakerIndex: number; position: Point2D } }
   | { type: "UPDATE_SUBWOOFER_POSITION"; payload: { zoneId: string; subwooferIndex: number; position: Point2D } }
-  | { type: "RESET_ZONE_PLACEMENTS"; payload: string };
+  | { type: "RESET_ZONE_PLACEMENTS"; payload: string }
+  | { type: "UPDATE_ZONE_BOUNDARY"; payload: { zoneId: string; boundary: Rectangle } }
+  | { type: "LOAD_PROJECT"; payload: ProjectState }
+  | { type: "RESET_PROJECT" };
 
 const clampPointToZone = (position: Point2D, zone: Zone): Point2D => {
   const padding = 0.5;
@@ -97,16 +101,55 @@ function createDefaultZone(
   existingZones: Zone[] = [],
   stableId?: string
 ): Zone {
-  return {
-    id: stableId ?? `zone-${++zoneIdCounter}`,
-    name: generateUniqueZoneName(existingZones),
-    color: getZoneColor(existingZones.length),
-    boundary: {
+  // Calculate a sensible default boundary for new zones
+  let boundary: Rectangle;
+
+  if (existingZones.length === 0) {
+    // First zone covers the entire room
+    boundary = {
       x: 0,
       y: 0,
       width: roomLengthFt,
       height: roomWidthFt,
-    },
+    };
+  } else {
+    // Subsequent zones: try to split the room intelligently
+    // Default to right half if there's one zone, or a quarter if more
+    const numZones = existingZones.length;
+    if (numZones === 1) {
+      // Split room in half along the longer dimension
+      if (roomLengthFt >= roomWidthFt) {
+        boundary = {
+          x: roomLengthFt / 2,
+          y: 0,
+          width: roomLengthFt / 2,
+          height: roomWidthFt,
+        };
+      } else {
+        boundary = {
+          x: 0,
+          y: roomWidthFt / 2,
+          width: roomLengthFt,
+          height: roomWidthFt / 2,
+        };
+      }
+    } else {
+      // For 3+ zones, create a smaller zone in an unused corner
+      // Default to bottom-right quadrant
+      boundary = {
+        x: roomLengthFt / 2,
+        y: roomWidthFt / 2,
+        width: roomLengthFt / 2,
+        height: roomWidthFt / 2,
+      };
+    }
+  }
+
+  return {
+    id: stableId ?? `zone-${++zoneIdCounter}`,
+    name: generateUniqueZoneName(existingZones),
+    color: getZoneColor(existingZones.length),
+    boundary,
     speakerId: speakers[0]?.id ?? "",
     tapWatts: speakers[0]?.tapsWatts[0] ?? 7.5,
   };
@@ -324,6 +367,46 @@ function projectReducer(state: ProjectState, action: ProjectAction): ProjectStat
       };
     }
 
+    case "UPDATE_ZONE_BOUNDARY": {
+      const { zoneId, boundary } = action.payload;
+      const roomLengthFt = toFeet(state.roomLength, state.units);
+      const roomWidthFt = toFeet(state.roomWidth, state.units);
+
+      // Clamp boundary to room dimensions with minimum size of 2ft
+      const minSize = 2;
+      const clampedBoundary: Rectangle = {
+        x: Math.max(0, Math.min(boundary.x, roomLengthFt - minSize)),
+        y: Math.max(0, Math.min(boundary.y, roomWidthFt - minSize)),
+        width: Math.max(minSize, Math.min(boundary.width, roomLengthFt - boundary.x)),
+        height: Math.max(minSize, Math.min(boundary.height, roomWidthFt - boundary.y)),
+      };
+
+      return {
+        ...state,
+        zones: state.zones.map((zone) =>
+          zone.id === zoneId
+            ? {
+                ...zone,
+                boundary: clampedBoundary,
+                // Clear speaker/subwoofer overrides when boundary changes
+                // since positions may no longer be valid
+                speakerOverrides: undefined,
+                subwooferOverrides: undefined,
+              }
+            : zone
+        ),
+      };
+    }
+
+    case "LOAD_PROJECT":
+      return {
+        ...action.payload,
+        activeZoneId: action.payload.zones[0]?.id ?? null,
+      };
+
+    case "RESET_PROJECT":
+      return initialState;
+
     default:
       return state;
   }
@@ -357,6 +440,14 @@ interface ProjectContextType {
   updateSpeakerPosition: (zoneId: string, speakerIndex: number, position: Point2D) => void;
   updateSubwooferPosition: (zoneId: string, subwooferIndex: number, position: Point2D) => void;
   resetZonePlacements: (zoneId: string) => void;
+
+  // Zone boundary editing
+  updateZoneBoundary: (zoneId: string, boundary: Rectangle) => void;
+
+  // Project persistence
+  loadProject: (state: ProjectState) => void;
+  resetProject: () => void;
+  getSerializableState: () => ProjectState;
 
   // Helpers
   getActiveZone: () => Zone | undefined;
@@ -483,6 +574,41 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     dispatch({ type: "RESET_ZONE_PLACEMENTS", payload: zoneId });
   }, []);
 
+  const updateZoneBoundary = useCallback(
+    (zoneId: string, boundary: Rectangle) => {
+      dispatch({
+        type: "UPDATE_ZONE_BOUNDARY",
+        payload: { zoneId, boundary },
+      });
+    },
+    []
+  );
+
+  // Project persistence
+  const loadProject = useCallback((projectState: ProjectState) => {
+    dispatch({ type: "LOAD_PROJECT", payload: projectState });
+  }, []);
+
+  const resetProject = useCallback(() => {
+    dispatch({ type: "RESET_PROJECT" });
+  }, []);
+
+  const getSerializableState = useCallback((): ProjectState => {
+    // Return a clean copy of the state suitable for serialization
+    return {
+      units: state.units,
+      listenerPosture: state.listenerPosture,
+      speakerHeight: state.speakerHeight,
+      coverageMode: state.coverageMode,
+      roomLength: state.roomLength,
+      roomWidth: state.roomWidth,
+      defaultBackgroundNoise: state.defaultBackgroundNoise,
+      defaultProgramMaterial: state.defaultProgramMaterial,
+      zones: state.zones,
+      activeZoneId: state.activeZoneId,
+    };
+  }, [state]);
+
   // Helpers
   const getActiveZone = useCallback(() => {
     return state.zones.find((z) => z.id === state.activeZoneId);
@@ -516,6 +642,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     updateSpeakerPosition,
     updateSubwooferPosition,
     resetZonePlacements,
+    updateZoneBoundary,
+    loadProject,
+    resetProject,
+    getSerializableState,
     getActiveZone,
     getSpeaker,
     getSubwoofer,

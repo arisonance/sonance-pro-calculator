@@ -68,7 +68,9 @@ export function getOptimalSpacingFt(
 export interface GridLayout {
   rows: number;
   columns: number;
-  spacingFt: number;
+  spacingFt: number;           // Primary spacing (for backward compatibility, uses length)
+  spacingLengthFt: number;     // Actual spacing between rows (along length dimension)
+  spacingWidthFt: number;      // Actual spacing between columns (along width dimension)
   edgeFromLengthFt: number;
   edgeFromWidthFt: number;
   coverageRadiusFt: number;
@@ -150,32 +152,39 @@ export function calculateGridLayout(
     }
   }
 
-  // Recalculate actual spacing based on final grid
-  const actualSpacingLengthFt = rows > 1 ? zoneLengthFt / rows : zoneLengthFt;
-  const actualSpacingWidthFt = columns > 1 ? zoneWidthFt / columns : zoneWidthFt;
-  const actualSpacingFt = Math.min(actualSpacingLengthFt, actualSpacingWidthFt);
-
-  // Calculate edge distances for centering
-  let edgeFromLengthFt: number;
-  if (rows === 1) {
-    edgeFromLengthFt = zoneLengthFt / 2;
+  // Calculate actual spacing for each dimension based on final grid
+  // For N speakers in a dimension D, the spacing between them is D / (N) if we want
+  // equal margins on both ends (cell-centered approach)
+  // But for proper centering: spacing = D / (N-1) when N > 1, with edge = (D - (N-1)*spacing) / 2
+  
+  // Calculate spacing between speakers (distance from one speaker to the next)
+  let spacingLengthFt: number;
+  let spacingWidthFt: number;
+  
+  if (rows > 1) {
+    // Distribute speakers evenly: edge + (rows-1)*spacing + edge = zoneLengthFt
+    // For uniform distribution: spacing = zoneLengthFt / rows, edge = spacing/2
+    spacingLengthFt = zoneLengthFt / rows;
   } else {
-    const rowSpacing = zoneLengthFt / rows;
-    edgeFromLengthFt = rowSpacing / 2;
+    spacingLengthFt = zoneLengthFt; // Single speaker, spacing is zone length
+  }
+  
+  if (columns > 1) {
+    spacingWidthFt = zoneWidthFt / columns;
+  } else {
+    spacingWidthFt = zoneWidthFt; // Single speaker, spacing is zone width
   }
 
-  let edgeFromWidthFt: number;
-  if (columns === 1) {
-    edgeFromWidthFt = zoneWidthFt / 2;
-  } else {
-    const colSpacing = zoneWidthFt / columns;
-    edgeFromWidthFt = colSpacing / 2;
-  }
+  // Calculate edge distances for centering (half the spacing from edge to first speaker)
+  const edgeFromLengthFt = rows === 1 ? zoneLengthFt / 2 : spacingLengthFt / 2;
+  const edgeFromWidthFt = columns === 1 ? zoneWidthFt / 2 : spacingWidthFt / 2;
 
   return {
     rows,
     columns,
-    spacingFt: actualSpacingFt,
+    spacingFt: spacingLengthFt, // Primary spacing for backward compatibility
+    spacingLengthFt,
+    spacingWidthFt,
     edgeFromLengthFt,
     edgeFromWidthFt,
     coverageRadiusFt,
@@ -208,10 +217,12 @@ export function generateSpeakerPlacements(
   let speakerIndex = 0;
 
   for (let r = 0; r < layout.rows; r++) {
-    const x = zoneBoundary.x + layout.edgeFromLengthFt + r * layout.spacingFt;
+    // Use spacingLengthFt for row increments (along length/x dimension)
+    const x = zoneBoundary.x + layout.edgeFromLengthFt + r * layout.spacingLengthFt;
 
     for (let c = 0; c < layout.columns; c++) {
-      const y = zoneBoundary.y + layout.edgeFromWidthFt + c * layout.spacingFt;
+      // Use spacingWidthFt for column increments (along width/y dimension)
+      const y = zoneBoundary.y + layout.edgeFromWidthFt + c * layout.spacingWidthFt;
 
       placements.push({
         id: `${zoneId}-speaker-${speakerIndex}`,

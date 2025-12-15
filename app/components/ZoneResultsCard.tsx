@@ -23,12 +23,35 @@ export default function ZoneResultsCard({
     return `${value.toFixed(2)} ${unitLabel(units)}`;
   };
 
+  const formatArea = (sqFt: number) => {
+    if (units === "meters") {
+      const sqM = sqFt * 0.0929; // sq ft to sq m
+      return `${sqM.toFixed(1)} m²`;
+    }
+    return `${sqFt.toFixed(1)} sq ft`;
+  };
+
   const formatPower = (watts: number) => `${watts.toFixed(0)} W`;
+  
+  const formatTap = (watts: number) => {
+    if (watts < 1) {
+      return `${(watts * 1000).toFixed(0)} mW`;
+    }
+    return `${watts.toFixed(2)} W`;
+  };
 
   const getSnrStatusClass = (snr: number) => {
+    if (snr >= 25) return "excellent";
     if (snr >= 15) return "good";
     if (snr >= 10) return "marginal";
     return "poor";
+  };
+  
+  const getSnrLabel = (snr: number) => {
+    if (snr >= 25) return "Excellent";
+    if (snr >= 15) return "Good";
+    if (snr >= 10) return "Marginal";
+    return "Poor";
   };
 
   if (!results.valid) {
@@ -52,8 +75,26 @@ export default function ZoneResultsCard({
       </div>
 
       <div className="zone-results-grid">
+        {/* Coverage (CSV outputs) */}
+        <div className="result-group">
+          <div className="result-group-title">Coverage</div>
+          <div className="result-item">
+            <span className="result-label">Listener Distance</span>
+            <span className="result-value">{formatDistance(results.listenerDistanceFt)}</span>
+          </div>
+          <div className="result-item">
+            <span className="result-label">Coverage Diameter</span>
+            <span className="result-value">{formatDistance(results.coverageDiameterFt)}</span>
+          </div>
+          <div className="result-item">
+            <span className="result-label">Coverage Area</span>
+            <span className="result-value">{formatArea(results.coverageAreaSqFt)}</span>
+          </div>
+        </div>
+
         {/* Layout */}
         <div className="result-group">
+          <div className="result-group-title">Layout</div>
           <div className="result-item">
             <span className="result-label">Speakers</span>
             <span className="result-value">{results.totalSpeakers}</span>
@@ -65,13 +106,20 @@ export default function ZoneResultsCard({
             <span className="result-label">Spacing</span>
             <span className="result-value">{formatDistance(results.spacingFt)}</span>
           </div>
+          <div className="result-item">
+            <span className="result-label">Layout Status</span>
+            <span className={`result-value ${results.layoutValid ? "valid" : "warning"}`}>
+              {results.layoutValidationMessage}
+            </span>
+          </div>
         </div>
 
         {/* Subwoofers */}
         {(results.subwoofersRecommended > 0 || results.subwoofersSelected > 0) && (
           <div className="result-group subwoofer-results">
+            <div className="result-group-title">Subwoofers</div>
             <div className="result-item">
-              <span className="result-label">Subwoofers</span>
+              <span className="result-label">Quantity</span>
               <span className="result-value">
                 {results.subwoofersSelected > 0 ? results.subwoofersSelected : results.subwoofersRecommended}
               </span>
@@ -100,7 +148,7 @@ export default function ZoneResultsCard({
           </div>
         )}
 
-        {/* Subwoofer Recommendations - only show if subwoofer is selected */}
+        {/* Subwoofer Recommendations */}
         {subwoofer && results.subwoofersSelected > 0 && (() => {
           const placement = getPlacementRecommendation(subwoofer, results.subwoofersSelected);
           const crossover = getCrossoverRecommendation(subwoofer);
@@ -134,62 +182,92 @@ export default function ZoneResultsCard({
           );
         })()}
 
-        {/* SPL */}
+        {/* Power/Tap Settings (CSV outputs) */}
         <div className="result-group">
+          <div className="result-group-title">Power Settings</div>
           <div className="result-item">
-            <span className="result-label">SPL (Direct)</span>
-            <span className="result-value">{results.splDirectDb.toFixed(0)} dB</span>
+            <span className="result-label">Required Tap</span>
+            <span className="result-value">{formatTap(results.requiredTapWatts)}</span>
+            <span className="result-note">Exact for target SPL</span>
           </div>
           <div className="result-item">
-            <span className="result-label">Uniformity</span>
-            <span className="result-value">±{results.uniformityDb.toFixed(1)} dB</span>
-            <span className="result-note" title={`Drop to edge: ${results.varianceDb.toFixed(1)} dB, Overlap: ${results.splAtOverlapDb.toFixed(0)} dB`}>
-              {results.uniformityDb <= 1.5 ? "Excellent" : results.uniformityDb <= 3 ? "Good" : "Marginal"}
+            <span className="result-label">Recommended Tap</span>
+            <span className="result-value highlight">{results.recommendedTapWatts} W</span>
+            <span className="result-note">With 20% headroom</span>
+          </div>
+          <div className="result-item">
+            <span className="result-label">Selected Tap</span>
+            <span className="result-value">
+              {results.selectedTapWatts} W
+              <span className={`tap-mode-badge ${results.tapMode}`}>
+                {results.tapMode === "auto" ? "Auto" : "Manual"}
+              </span>
             </span>
           </div>
-          <div className="result-item">
-            <span className="result-label">Max SPL</span>
-            <span className="result-value">{results.splMaxTapDb.toFixed(0)} dB</span>
+          <div className="result-item" style={{ gridColumn: "1 / -1" }}>
+            <span className="result-label">Power Status</span>
+            <span className={`result-value ${results.powerValidation.startsWith("✓") ? "valid" : "warning"}`}>
+              {results.powerValidation}
+            </span>
           </div>
         </div>
 
-        {/* Environment */}
+        {/* SPL (CSV outputs) */}
         <div className="result-group">
+          <div className="result-group-title">SPL Performance</div>
           <div className="result-item">
-            <span className="result-label">Noise Floor</span>
-            <span className="result-value">{results.backgroundNoiseDb.toFixed(0)} dB</span>
+            <span className="result-label">Single Speaker SPL</span>
+            <span className="result-value">{results.splSingleSpeakerDb} dB</span>
+            <span className="result-note">At listener distance</span>
+          </div>
+          <div className="result-item">
+            <span className="result-label">Max SPL Total</span>
+            <span className="result-value highlight">{results.splMaxTapDb} dB</span>
+            <span className="result-note">Combined from all speakers</span>
           </div>
           <div className="result-item">
             <span className="result-label">Target SPL</span>
-            <span className="result-value">{results.targetSplDb.toFixed(0)} dB</span>
+            <span className="result-value">{results.targetSplDb} dB</span>
           </div>
           <div className="result-item">
-            <span className="result-label">SNR</span>
-            <span className={`result-value snr-${getSnrStatusClass(results.signalToNoiseRatio)}`}>
-              {results.signalToNoiseRatio.toFixed(0)} dB
+            <span className="result-label">SPL Headroom</span>
+            <span className={`result-value ${results.headroomDb >= 10 ? "good" : results.headroomDb >= 0 ? "marginal" : "poor"}`}>
+              {results.headroomDb > 0 ? "+" : ""}{results.headroomDb} dB
             </span>
             <span className="result-note">
-              {results.signalToNoiseRatio >= 15
-                ? "Excellent"
-                : results.signalToNoiseRatio >= 10
-                  ? "Acceptable"
-                  : "May be masked"}
+              {results.headroomDb >= 10 ? "Excellent" : results.headroomDb >= 0 ? "Adequate" : "Insufficient"}
             </span>
-          </div>
-          <div className="result-item">
-            <span className="result-label">Headroom</span>
-            <span className="result-value">{results.headroomDb.toFixed(0)} dB</span>
           </div>
         </div>
 
-        {/* Power */}
+        {/* Environment/SNR */}
         <div className="result-group">
+          <div className="result-group-title">Environment</div>
           <div className="result-item">
-            <span className="result-label">Amp Power (Selected)</span>
+            <span className="result-label">Ambient Noise</span>
+            <span className="result-value">{results.backgroundNoiseDb} dB</span>
+          </div>
+          <div className="result-item">
+            <span className="result-label">Signal-to-Noise Ratio</span>
+            <span className={`result-value snr-${getSnrStatusClass(results.signalToNoiseRatio)}`}>
+              {results.signalToNoiseRatio} dB
+            </span>
+            <span className="result-note">
+              {getSnrLabel(results.signalToNoiseRatio)}
+              {results.signalToNoiseRatio >= 25 && " (25+ dB ideal)"}
+            </span>
+          </div>
+        </div>
+
+        {/* Amplifier Requirements */}
+        <div className="result-group">
+          <div className="result-group-title">Amplifier</div>
+          <div className="result-item">
+            <span className="result-label">Selected Tap Power</span>
             <span className="result-value">{formatPower(results.ampPowerSelectedTapW)}</span>
           </div>
           <div className="result-item">
-            <span className="result-label">Amp Power (Max Tap)</span>
+            <span className="result-label">Max Tap Power</span>
             <span className="result-value">{formatPower(results.ampPowerMaxTapW)}</span>
           </div>
         </div>

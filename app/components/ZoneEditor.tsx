@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Zone, BackgroundNoise, ProgramMaterial, SubwooferSpecs } from "@/lib/types";
+import type { Zone, BackgroundNoise, ProgramMaterial, SubwooferSpecs, TapMode } from "@/lib/types";
 import type { ProInCeilingSpeaker } from "@/data/speakers";
+import { isPendantSpeaker } from "@/data/speakers";
 import NoiseSelector from "./NoiseSelector";
 import ProgramMaterialSelector from "./ProgramMaterialSelector";
 import { NOISE_PRESETS, PROGRAM_PRESETS, getNoiseFloorDb, getTargetSplDb } from "@/lib/constants";
@@ -14,6 +15,8 @@ interface ZoneEditorProps {
   defaultNoise: BackgroundNoise;
   defaultProgram: ProgramMaterial;
   onUpdate: (updates: Partial<Zone>) => void;
+  /** Recommended tap from calculations (for auto mode display) */
+  recommendedTapWatts?: number;
 }
 
 export default function ZoneEditor({
@@ -23,6 +26,7 @@ export default function ZoneEditor({
   defaultNoise,
   defaultProgram,
   onUpdate,
+  recommendedTapWatts,
 }: ZoneEditorProps) {
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameValue, setNameValue] = useState(zone.name);
@@ -37,6 +41,9 @@ export default function ZoneEditor({
 
   // Check if current speaker is a woofer (skip subwoofer section if so)
   const isWooferSpeaker = currentSpeaker?.type === "woofer";
+  
+  // Check if current speaker is a pendant (show pendant offset field)
+  const isPendant = currentSpeaker ? isPendantSpeaker(currentSpeaker) : false;
 
   // Check if zone has custom environment settings
   const hasCustomNoise = zone.backgroundNoise !== undefined;
@@ -45,13 +52,16 @@ export default function ZoneEditor({
   // Get effective values
   const effectiveNoise = zone.backgroundNoise ?? defaultNoise;
   const effectiveProgram = zone.programMaterial ?? defaultProgram;
+  
+  // Get tap mode (default to auto)
+  const tapMode: TapMode = zone.tapMode ?? "auto";
 
-  // Ensure tap is valid when speaker changes
+  // Ensure tap is valid when speaker changes (only in manual mode)
   useEffect(() => {
-    if (currentSpeaker && !currentSpeaker.tapsWatts.includes(zone.tapWatts)) {
+    if (currentSpeaker && tapMode === "manual" && !currentSpeaker.tapsWatts.includes(zone.tapWatts)) {
       onUpdate({ tapWatts: currentSpeaker.tapsWatts[0] });
     }
-  }, [zone.speakerId, currentSpeaker, zone.tapWatts, onUpdate]);
+  }, [zone.speakerId, currentSpeaker, zone.tapWatts, tapMode, onUpdate]);
 
   // Ensure subwoofer tap is valid when subwoofer changes
   useEffect(() => {
@@ -62,6 +72,13 @@ export default function ZoneEditor({
       }
     }
   }, [zone.subwooferId, currentSubwoofer, zone.subwooferTapWatts, onUpdate]);
+  
+  // Reset pendant offset when switching from pendant to ceiling speaker
+  useEffect(() => {
+    if (!isPendant && zone.pendantOffsetFt && zone.pendantOffsetFt > 0) {
+      onUpdate({ pendantOffsetFt: 0 });
+    }
+  }, [isPendant, zone.pendantOffsetFt, onUpdate]);
 
   const handleNameSubmit = () => {
     if (nameValue.trim() && nameValue !== zone.name) {
@@ -72,21 +89,27 @@ export default function ZoneEditor({
 
   const handleNoiseToggle = () => {
     if (hasCustomNoise) {
-      // Remove custom, use default
       onUpdate({ backgroundNoise: undefined });
     } else {
-      // Set custom to current default
       onUpdate({ backgroundNoise: defaultNoise });
     }
   };
 
   const handleProgramToggle = () => {
     if (hasCustomProgram) {
-      // Remove custom, use default
       onUpdate({ programMaterial: undefined });
     } else {
-      // Set custom to current default
       onUpdate({ programMaterial: defaultProgram });
+    }
+  };
+  
+  const handleTapModeChange = (newMode: TapMode) => {
+    if (newMode === "auto") {
+      onUpdate({ tapMode: "auto" });
+    } else {
+      // When switching to manual, initialize with recommended tap or first available
+      const initialTap = recommendedTapWatts ?? currentSpeaker?.tapsWatts[0] ?? 7.5;
+      onUpdate({ tapMode: "manual", tapWatts: initialTap });
     }
   };
 
@@ -135,34 +158,99 @@ export default function ZoneEditor({
               value={zone.speakerId}
               onChange={(e) => onUpdate({ speakerId: e.target.value })}
             >
-              {speakers.map((spk) => (
-                <option key={spk.id} value={spk.id}>
-                  {spk.name}
-                </option>
-              ))}
+              <optgroup label="Ceiling Speakers">
+                {speakers
+                  .filter((spk) => spk.type !== "pendant" && spk.type !== "woofer")
+                  .map((spk) => (
+                    <option key={spk.id} value={spk.id}>
+                      {spk.name}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="Pendant Speakers">
+                {speakers
+                  .filter((spk) => spk.type === "pendant")
+                  .map((spk) => (
+                    <option key={spk.id} value={spk.id}>
+                      {spk.name}
+                    </option>
+                  ))}
+              </optgroup>
+              <optgroup label="Woofers">
+                {speakers
+                  .filter((spk) => spk.type === "woofer")
+                  .map((spk) => (
+                    <option key={spk.id} value={spk.id}>
+                      {spk.name}
+                    </option>
+                  ))}
+              </optgroup>
+            </select>
+          </div>
+
+          {/* Pendant Offset - only show for pendant speakers */}
+          {isPendant && (
+            <div className="field">
+              <label>Pendant Drop (ft)</label>
+              <input
+                type="number"
+                min={0}
+                max={20}
+                step={0.5}
+                value={zone.pendantOffsetFt ?? 0}
+                onChange={(e) => onUpdate({ pendantOffsetFt: parseFloat(e.target.value) || 0 })}
+                placeholder="0"
+              />
+            </div>
+          )}
+        </div>
+
+        {/* Tap Selection */}
+        <div className="field-grid" style={{ marginTop: "0.75rem" }}>
+          <div className="field">
+            <label>Tap Mode</label>
+            <select
+              value={tapMode}
+              onChange={(e) => handleTapModeChange(e.target.value as TapMode)}
+            >
+              <option value="auto">Auto (Recommended)</option>
+              <option value="manual">Manual Override</option>
             </select>
           </div>
 
           <div className="field">
-            <label>Transformer Tap (Watts)</label>
-            <select
-              value={zone.tapWatts}
-              onChange={(e) => onUpdate({ tapWatts: parseFloat(e.target.value) })}
-            >
-              {currentSpeaker?.tapsWatts.map((tap) => (
-                <option key={tap} value={tap}>
-                  {tap} W
-                </option>
-              ))}
-            </select>
+            <label>
+              Transformer Tap
+              {tapMode === "auto" && recommendedTapWatts && (
+                <span className="tap-auto-badge"> (Auto: {recommendedTapWatts}W)</span>
+              )}
+            </label>
+            {tapMode === "manual" ? (
+              <select
+                value={zone.tapWatts}
+                onChange={(e) => onUpdate({ tapWatts: parseFloat(e.target.value) })}
+              >
+                {currentSpeaker?.tapsWatts.map((tap) => (
+                  <option key={tap} value={tap}>
+                    {tap} W
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="auto-tap-display">
+                {recommendedTapWatts ? `${recommendedTapWatts} W` : "Calculating..."}
+              </div>
+            )}
           </div>
         </div>
 
         {currentSpeaker && (
           <div className="speaker-info">
             <div className="chip chip--primary">{currentSpeaker.name}</div>
-            {currentSpeaker.description && (
-              <div className="chip">{currentSpeaker.description}</div>
+            <div className="chip">{currentSpeaker.sensitivityDb} dB sensitivity</div>
+            <div className="chip">{currentSpeaker.dispersionAngleDeg}° coverage</div>
+            {currentSpeaker.type === "pendant" && (
+              <div className="chip chip--accent">Pendant</div>
             )}
           </div>
         )}
@@ -208,7 +296,6 @@ export default function ZoneEditor({
               </select>
             </div>
 
-            {/* Tap selector for 70V/100V subwoofers */}
             {currentSubwoofer && currentSubwoofer.tapsWatts && (
               <div className="field">
                 <label>Subwoofer Tap (Watts)</label>
@@ -225,7 +312,6 @@ export default function ZoneEditor({
               </div>
             )}
 
-            {/* Quantity selector - only show when subwoofer is selected */}
             {currentSubwoofer && (
               <div className="field">
                 <label>Quantity</label>

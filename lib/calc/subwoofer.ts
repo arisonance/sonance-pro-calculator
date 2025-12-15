@@ -172,6 +172,8 @@ export type SubwooferPlacementStrategy =
   | "corners"           // Place in room corners for maximum bass coupling
   | "distributed"       // Distribute evenly across the room
   | "front-loaded"      // Concentrate near front/stage area
+  | "rear-loaded"       // Concentrate near back/rear area
+  | "mid-wall"          // Place along mid-wall positions
   | "under-seating";    // Under booths/banquettes (for PS-S210SUBT)
 
 export interface PlacementRecommendation {

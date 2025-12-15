@@ -8,11 +8,11 @@ export const FT_TO_M = 0.3048;
 export const M_TO_FT = 1 / FT_TO_M;
 
 // ============================================================
-// LISTENER HEIGHT CONSTANTS
+// LISTENER HEIGHT CONSTANTS (CSV values)
 // ============================================================
 
-export const EAR_HEIGHT_STANDING_FT = 62 / 12; // ~5.17 ft (62 inches)
-export const EAR_HEIGHT_SEATED_FT = 40 / 12; // ~3.33 ft (40 inches)
+export const EAR_HEIGHT_STANDING_FT = 5.5; // CSV: 5.5 ft standing ear height
+export const EAR_HEIGHT_SEATED_FT = 3.5;   // CSV: 3.5 ft seated ear height
 
 // ============================================================
 // COVERAGE CONSTANTS
@@ -196,27 +196,31 @@ export interface ProgramPresetConfig {
   description: string;
 }
 
+// CSV Use Case Reference values:
+// Background Music: 75 dB - Soft ambient music, easy conversation (3-6 dB above ambient)
+// Foreground Music: 85 dB - Music is primary focus, louder atmosphere
+// Paging/Speech: 80 dB - Clear voice intelligibility (10-15 dB above ambient)
 export const PROGRAM_PRESETS: Record<ProgramMaterialPreset, ProgramPresetConfig> = {
   "background-music": {
     label: "Background Music",
-    targetDb: 72,
-    rangeMin: 70,
-    rangeMax: 75,
-    description: "Ambient music that doesn't interfere with conversation",
+    targetDb: 75,            // CSV: 75 dB
+    rangeMin: 72,
+    rangeMax: 78,
+    description: "Soft ambient music, easy conversation (3-6 dB above ambient)",
   },
   "foreground-music": {
     label: "Foreground Music",
-    targetDb: 87,
-    rangeMin: 85,
+    targetDb: 85,            // CSV: 85 dB
+    rangeMin: 82,
     rangeMax: 90,
-    description: "Music as the primary focus, dance floors",
+    description: "Music is primary focus, louder atmosphere",
   },
   paging: {
-    label: "Paging / Announcements",
-    targetDb: 82,
-    rangeMin: 80,
+    label: "Paging / Speech",
+    targetDb: 80,            // CSV: 80 dB
+    rangeMin: 78,
     rangeMax: 85,
-    description: "Voice announcements, clear speech intelligibility",
+    description: "Clear voice intelligibility (10-15 dB above ambient)",
   },
   custom: {
     label: "Custom Target",
@@ -257,7 +261,7 @@ export const DEFAULT_BACKGROUND_NOISE: BackgroundNoise = {
 
 export const DEFAULT_PROGRAM_MATERIAL: ProgramMaterial = {
   preset: "background-music",
-  customTargetDb: 72,
+  customTargetDb: 75,  // CSV: Background Music = 75 dB
 };
 
 export const DEFAULT_ROOM_LENGTH_FT = 20;

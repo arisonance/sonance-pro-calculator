@@ -5,6 +5,10 @@ export * from "./spl";
 export * from "./amplifier";
 export * from "./validation";
 export * from "./subwoofer";
+// Note: acoustics.ts has conflicting exports with spl.ts - import directly if needed
+// export * from "./acoustics";
+export * from "./csvSpacing";
+export * from "./csvPower";
 
 // Re-export types for convenience
 export type {
@@ -27,6 +31,7 @@ export type {
   CalculatorInputs,
   CalculatorResults,
   RecommendationResult,
+  TapMode,
 } from "../types";
 
 // Re-export constants
@@ -66,6 +71,8 @@ import type {
   BackgroundNoise,
   ProgramMaterial,
   RecommendationResult,
+  SpeakerPlacement,
+  ListenerPosture,
 } from "../types";
 
 import {
@@ -80,9 +87,10 @@ import {
   calculateGridLayout,
   generateSpeakerPlacements,
   getTotalSpeakers,
+  getCoverageRadiusFt,
 } from "./coverage";
 import { analyzeSpl } from "./spl";
-import { calculateAmpRequirements, calculateTotalAmpRequirements } from "./amplifier";
+import { calculateAmpRequirements } from "./amplifier";
 import {
   validatePositiveInputs,
   validateSpeakerHeight,
@@ -94,6 +102,17 @@ import {
   getNoiseFloorDb,
   getTargetSplDb,
 } from "../constants";
+
+// CSV calculation imports
+import {
+  calculateCsvLayout,
+  generateCsvSpeakerPlacements,
+  getActualSpacing,
+  type CsvLayoutResult,
+} from "./csvSpacing";
+import {
+  calculateCsvFullAnalysis,
+} from "./csvPower";
 
 /**
  * Legacy calculateDesign function - maintains backward compatibility
@@ -142,60 +161,64 @@ export function calculateDesign(
   const noise = backgroundNoise ?? DEFAULT_BACKGROUND_NOISE;
   const program = programMaterial ?? DEFAULT_PROGRAM_MATERIAL;
 
-  // Calculate grid layout (use speaker-specific dispersion angle and program material for density)
-  const layout = calculateGridLayout(
-    roomLengthFt,
-    roomWidthFt,
-    verticalDistanceFt,
-    speaker.dispersionAngleDeg,
-    0.866, // default overlap factor
-    program // pass program material for density-based minimum
-  );
-  const totalSpeakers = getTotalSpeakers(layout);
+  // Calculate grid layout using CSV math
+  const csvLayout = calculateCsvLayout({
+    zoneLengthFt: roomLengthFt,
+    zoneWidthFt: roomWidthFt,
+    speakerHeightFt,
+    listenerPosture,
+    pendantOffsetFt: 0,
+    dispersionAngleDeg: speaker.dispersionAngleDeg,
+  });
 
-  // SPL analysis
-  const splAnalysis = analyzeSpl(
-    speaker,
-    selectedTapWatts,
-    verticalDistanceFt,
-    layout.spacingFt,
-    noise,
-    program
-  );
+  const totalSpeakers = csvLayout.speakerCount;
+
+  // SPL analysis using CSV math
+  const targetSplDb = getTargetSplDb(program);
+  const noiseFloorDb = getNoiseFloorDb(noise);
+
+  const csvAnalysis = calculateCsvFullAnalysis({
+    targetSplDb,
+    sensitivityDb: speaker.sensitivityDb,
+    listenerDistanceFt: csvLayout.listenerDistanceFt,
+    speakerCount: totalSpeakers,
+    availableTaps: speaker.tapsWatts,
+    maxPowerWatts: speaker.maxTapWatts,
+    ambientNoiseDb: noiseFloorDb,
+    manualTapWatts: selectedTapWatts,
+  });
 
   // Calculate amplifier requirements
   const ampReqs = calculateAmpRequirements(
     totalSpeakers,
-    selectedTapWatts,
+    csvAnalysis.selectedTapWatts,
     speaker.maxTapWatts
   );
 
   let subwoofersRequired = 0;
   if (speaker.type !== 'woofer') {
-    // Recommendation: 1 sub per 4 speakers
     subwoofersRequired = Math.ceil(totalSpeakers / 4);
   }
 
   return {
     valid: true,
     earHeightFt,
-    verticalDistanceFt,
-    rows: layout.rows,
-    columns: layout.columns,
+    verticalDistanceFt: csvLayout.listenerDistanceFt,
+    rows: csvLayout.rows,
+    columns: csvLayout.columns,
     totalSpeakers,
-    spacingFt: layout.spacingFt,
-    edgeFromLengthFt: layout.edgeFromLengthFt,
-    edgeFromWidthFt: layout.edgeFromWidthFt,
-    splDirectSelectedTapDb: splAnalysis.splDirectSelectedTap,
-    splDirectMaxTapDb: splAnalysis.splDirectMaxTap,
-    varianceToEdgeDb: splAnalysis.varianceDb,
+    spacingFt: csvLayout.spacingFt,
+    edgeFromLengthFt: csvLayout.coverageDiameterFt / 2,
+    edgeFromWidthFt: csvLayout.coverageDiameterFt / 2,
+    splDirectSelectedTapDb: csvAnalysis.splSingleSpeakerDb,
+    splDirectMaxTapDb: csvAnalysis.maxSplTotalDb,
+    varianceToEdgeDb: 0, // CSV doesn't calculate variance the same way
     ampPowerSelectedTapW: ampReqs.ampPowerSelectedTap,
     ampPowerMaxTapW: ampReqs.ampPowerMaxTap,
-    // New SNR fields
-    backgroundNoiseDb: splAnalysis.noiseFloorDb,
-    targetSplDb: splAnalysis.targetSplDb,
-    signalToNoiseRatio: splAnalysis.snrDb,
-    headroomDb: splAnalysis.headroomDb,
+    backgroundNoiseDb: noiseFloorDb,
+    targetSplDb,
+    signalToNoiseRatio: csvAnalysis.snrDb,
+    headroomDb: csvAnalysis.splHeadroomDb,
     subwoofersRequired,
   };
 }
@@ -240,80 +263,101 @@ export function convertFtToUnits(valueFt: number, units: "feet" | "meters"): num
 }
 
 /**
- * Calculate results for a single zone
+ * Calculate results for a single zone using CSV math
+ * 
+ * This function implements the formulas from Sonance_Spacing_Calculator_Consolidated.csv
+ * as the primary calculation engine.
  */
 export function calculateZoneResults(
   zone: Zone,
   speaker: ProSpeakerSpecs,
   speakerHeightFt: number,
-  listenerPosture: "standing" | "seated",
+  listenerPosture: ListenerPosture,
   defaultNoise: BackgroundNoise,
   defaultProgram: ProgramMaterial,
   subwoofer?: SubwooferSpecs,
-  overlapFactor: number = 0.866 // Default to -6dB overlap
+  _overlapFactor: number = 0.866 // Kept for API compatibility but not used in CSV mode
 ): ZoneResults {
-  const earHeightFt = getEarHeightFt(listenerPosture);
-  const verticalDistanceFt = speakerHeightFt - earHeightFt;
-
-  if (verticalDistanceFt <= 0) {
-    return createInvalidZoneResult("Speaker height must be above listener ear height.");
-  }
-
   const noise = zone.backgroundNoise ?? defaultNoise;
   const program = zone.programMaterial ?? defaultProgram;
+  
+  // Get pendant offset (0 for ceiling speakers)
+  const pendantOffsetFt = zone.pendantOffsetFt ?? 0;
 
-  // Calculate layout for zone (use speaker-specific dispersion angle, overlap factor, and program material)
-  const layout = calculateGridLayout(
-    zone.boundary.width,
-    zone.boundary.height,
-    verticalDistanceFt,
-    speaker.dispersionAngleDeg,
-    overlapFactor,
-    program // pass program material for density-based minimum
-  );
+  // =========================================================================
+  // STEP 1: CSV Layout Calculation
+  // =========================================================================
+  const csvLayout = calculateCsvLayout({
+    zoneLengthFt: zone.boundary.width,   // Note: boundary.width = length
+    zoneWidthFt: zone.boundary.height,    // boundary.height = width
+    speakerHeightFt,
+    listenerPosture,
+    pendantOffsetFt,
+    dispersionAngleDeg: speaker.dispersionAngleDeg,
+  });
 
-  const totalSpeakers = getTotalSpeakers(layout);
-  const placements = generateSpeakerPlacements(
+  // Handle invalid layout (speaker below ear level)
+  if (!csvLayout.layoutValid && csvLayout.listenerDistanceFt <= 0) {
+    return createInvalidZoneResult("Speaker must be above listener ear level.");
+  }
+
+  const totalSpeakers = csvLayout.speakerCount;
+
+  // =========================================================================
+  // STEP 2: Generate Speaker Placements
+  // =========================================================================
+  const speakerPlacements = generateCsvSpeakerPlacements(
     zone.id,
     zone.boundary,
-    verticalDistanceFt,
-    speaker.dispersionAngleDeg,
-    overlapFactor,
-    program // pass program material for density-based minimum
+    csvLayout
   );
 
-  // SPL analysis
-  const splAnalysis = analyzeSpl(
-    speaker,
-    zone.tapWatts,
-    verticalDistanceFt,
-    layout.spacingFt,
-    noise,
-    program
-  );
+  // Get actual spacing values for the zone
+  const actualSpacing = getActualSpacing(zone.boundary, csvLayout);
 
-  // Amplifier requirements
+  // =========================================================================
+  // STEP 3: CSV Power & SPL Calculation
+  // =========================================================================
+  const targetSplDb = getTargetSplDb(program);
+  const noiseFloorDb = getNoiseFloorDb(noise);
+
+  // Determine tap mode and manual tap value
+  const tapMode = zone.tapMode ?? "auto";
+  const manualTapWatts = tapMode === "manual" ? zone.tapWatts : undefined;
+
+  const csvAnalysis = calculateCsvFullAnalysis({
+    targetSplDb,
+    sensitivityDb: speaker.sensitivityDb,
+    listenerDistanceFt: csvLayout.listenerDistanceFt,
+    speakerCount: totalSpeakers,
+    availableTaps: speaker.tapsWatts,
+    maxPowerWatts: speaker.maxTapWatts,
+    ambientNoiseDb: noiseFloorDb,
+    manualTapWatts,
+  });
+
+  // =========================================================================
+  // STEP 4: Amplifier Requirements
+  // =========================================================================
   const ampReqs = calculateAmpRequirements(
     totalSpeakers,
-    zone.tapWatts,
+    csvAnalysis.selectedTapWatts,
     speaker.maxTapWatts
   );
 
-  // Subwoofer calculations
+  // =========================================================================
+  // STEP 5: Subwoofer Calculations
+  // =========================================================================
   let subwoofersRecommended = 0;
   let subwoofersSelected = 0;
   let subwooferAmpPowerW = 0;
   let subwooferModel: string | undefined;
 
   if (speaker.type !== 'woofer') {
-    // Calculate recommended subwoofer quantity using hybrid approach
-    // Use ceiling height estimate of speakerHeightFt + 2 (approximate)
-    const ceilingHeightFt = speakerHeightFt + 2;
-    
     const subQuantity = calculateSubwooferQuantity({
       roomLengthFt: zone.boundary.width,
       roomWidthFt: zone.boundary.height,
-      ceilingHeightFt,
+      ceilingHeightFt: speakerHeightFt,
       mainSpeakerCount: totalSpeakers,
       programMaterial: program,
       backgroundNoise: noise,
@@ -321,9 +365,7 @@ export function calculateZoneResults(
     
     subwoofersRecommended = subQuantity.recommended;
     
-    // If a subwoofer is selected for this zone, calculate amp power
     if (subwoofer && zone.subwooferId && zone.subwooferId !== "none") {
-      // Use manual quantity override if set, otherwise use recommended
       subwoofersSelected = zone.subwooferQuantity ?? subwoofersRecommended;
       subwooferModel = subwoofer.name;
       
@@ -336,35 +378,59 @@ export function calculateZoneResults(
     }
   }
 
-  // Legacy field
-  const subwoofersRequired = subwoofersRecommended;
-
+  // =========================================================================
+  // STEP 6: Build Complete Results
+  // =========================================================================
   return {
     valid: true,
-    rows: layout.rows,
-    columns: layout.columns,
+    
+    // Layout (CSV)
+    rows: csvLayout.rows,
+    columns: csvLayout.columns,
     totalSpeakers,
-    speakerPlacements: placements,
-    spacingFt: layout.spacingFt,
-    edgeFromLengthFt: layout.edgeFromLengthFt,
-    edgeFromWidthFt: layout.edgeFromWidthFt,
-    splDirectDb: splAnalysis.splDirectSelectedTap,
-    splAtEdgeDb: splAnalysis.splEdgeSelectedTap,
-    splAtOverlapDb: splAnalysis.splAtOverlapDb,
-    varianceDb: splAnalysis.varianceDb,
-    uniformityDb: splAnalysis.uniformityDb,
-    splMaxTapDb: splAnalysis.splDirectMaxTap,
-    backgroundNoiseDb: splAnalysis.noiseFloorDb,
-    targetSplDb: splAnalysis.targetSplDb,
-    signalToNoiseRatio: splAnalysis.snrDb,
-    headroomDb: splAnalysis.headroomDb,
+    speakerPlacements,
+    
+    // Coverage (CSV)
+    spacingFt: csvLayout.spacingFt,
+    edgeFromLengthFt: actualSpacing.edgeFromLengthFt,
+    edgeFromWidthFt: actualSpacing.edgeFromWidthFt,
+    listenerDistanceFt: csvLayout.listenerDistanceFt,
+    coverageDiameterFt: csvLayout.coverageDiameterFt,
+    coverageAreaSqFt: csvLayout.coverageAreaSqFt,
+    layoutValid: csvLayout.layoutValid,
+    layoutValidationMessage: csvLayout.validationMessage,
+    
+    // SPL (CSV)
+    splDirectDb: csvAnalysis.splSingleSpeakerDb,
+    splAtEdgeDb: csvAnalysis.splSingleSpeakerDb - 3, // Approximate edge drop
+    splAtOverlapDb: csvAnalysis.splSingleSpeakerDb,  // At overlap, speakers sum
+    varianceDb: -3, // Approximate variance
+    uniformityDb: 1.5, // Approximate uniformity
+    splMaxTapDb: csvAnalysis.maxSplTotalDb,
+    splSingleSpeakerDb: csvAnalysis.splSingleSpeakerDb,
+    
+    // Signal-to-noise (CSV)
+    backgroundNoiseDb: noiseFloorDb,
+    targetSplDb,
+    signalToNoiseRatio: csvAnalysis.snrDb,
+    headroomDb: csvAnalysis.splHeadroomDb,
+    
+    // Power (CSV)
+    requiredTapWatts: csvAnalysis.requiredTapWatts,
+    recommendedTapWatts: csvAnalysis.recommendedTapWatts,
+    selectedTapWatts: csvAnalysis.selectedTapWatts,
+    tapMode: csvAnalysis.tapMode,
+    powerValidation: csvAnalysis.powerValidation,
+    powerPercentage: csvAnalysis.powerPercentage,
     ampPowerSelectedTapW: ampReqs.ampPowerSelectedTap,
     ampPowerMaxTapW: ampReqs.ampPowerMaxTap,
+    
+    // Subwoofers
     subwoofersRecommended,
     subwoofersSelected,
     subwooferAmpPowerW,
     subwooferModel,
-    subwoofersRequired,
+    subwoofersRequired: subwoofersRecommended,
   };
 }
 
@@ -379,16 +445,28 @@ function createInvalidZoneResult(error: string): ZoneResults {
     spacingFt: 0,
     edgeFromLengthFt: 0,
     edgeFromWidthFt: 0,
+    listenerDistanceFt: 0,
+    coverageDiameterFt: 0,
+    coverageAreaSqFt: 0,
+    layoutValid: false,
+    layoutValidationMessage: error,
     splDirectDb: 0,
     splAtEdgeDb: 0,
     splAtOverlapDb: 0,
     varianceDb: 0,
     uniformityDb: 0,
     splMaxTapDb: 0,
+    splSingleSpeakerDb: 0,
     backgroundNoiseDb: 0,
     targetSplDb: 0,
     signalToNoiseRatio: 0,
     headroomDb: 0,
+    requiredTapWatts: 0,
+    recommendedTapWatts: 0,
+    selectedTapWatts: 0,
+    tapMode: "auto",
+    powerValidation: "",
+    powerPercentage: 0,
     ampPowerSelectedTapW: 0,
     ampPowerMaxTapW: 0,
     subwoofersRecommended: 0,
@@ -407,11 +485,11 @@ export function calculateProjectResults(
   roomLengthFt: number,
   roomWidthFt: number,
   speakerHeightFt: number,
-  listenerPosture: "standing" | "seated",
+  listenerPosture: ListenerPosture,
   defaultNoise: BackgroundNoise,
   defaultProgram: ProgramMaterial,
   getSubwoofer?: (id: string) => SubwooferSpecs | undefined,
-  overlapFactor: number = 0.866 // Default to -6dB overlap
+  overlapFactor: number = 0.866
 ): ProjectResults {
   const roomBounds = createRoomRectangle(roomLengthFt, roomWidthFt);
   const zoneResults: Record<string, ZoneResults> = {};
@@ -428,7 +506,6 @@ export function calculateProjectResults(
       continue;
     }
 
-    // Get subwoofer if selected
     const subwoofer = zone.subwooferId && zone.subwooferId !== "none" && getSubwoofer
       ? getSubwoofer(zone.subwooferId)
       : undefined;
@@ -453,13 +530,11 @@ export function calculateProjectResults(
     }
   }
 
-  // Calculate totals
   const totalSpeakers = Object.values(zoneResults).reduce(
     (sum, r) => sum + (r.valid ? r.totalSpeakers : 0),
     0
   );
 
-  // Generate warnings
   const warnings = generateProjectWarnings(
     zones,
     roomBounds,
@@ -492,7 +567,6 @@ export function getRecommendations(
   const TARGET_SPL_DB = 90;
 
   const recommendations = allSpeakers.map((speaker, index) => {
-    // Calculate using the speaker's Max Tap to see full potential
     const testInputs = { ...inputs, selectedTapWatts: speaker.maxTapWatts };
     const res = calculateDesign(testInputs, speaker);
 
@@ -507,19 +581,12 @@ export function getRecommendations(
       isViable = false;
       reason = `Max SPL (${res.splDirectMaxTapDb.toFixed(0)}dB) is below target (${TARGET_SPL_DB}dB).`;
     } else {
-      // Base score: 100
       score = 100;
-
-      // Penalty for larger size (index 0 is smallest/best)
       score -= index * 10;
-
-      // Bonus for coverage uniformity (less variance is better)
       score += (res.varianceToEdgeDb + 6) * 2;
-
       reason = "Meets performance targets.";
     }
 
-    // Create a mock ZoneResults for compatibility
     const zoneResults: ZoneResults = {
       valid: res.valid,
       error: res.error,
@@ -530,16 +597,28 @@ export function getRecommendations(
       spacingFt: res.spacingFt,
       edgeFromLengthFt: res.edgeFromLengthFt,
       edgeFromWidthFt: res.edgeFromWidthFt,
+      listenerDistanceFt: res.verticalDistanceFt,
+      coverageDiameterFt: 0,
+      coverageAreaSqFt: 0,
+      layoutValid: res.valid,
+      layoutValidationMessage: res.valid ? "✓ Valid" : (res.error ?? "Invalid"),
       splDirectDb: res.splDirectSelectedTapDb,
       splAtEdgeDb: res.splDirectSelectedTapDb + res.varianceToEdgeDb,
-      splAtOverlapDb: res.splDirectSelectedTapDb + res.varianceToEdgeDb + 3, // +3dB for summation
+      splAtOverlapDb: res.splDirectSelectedTapDb + res.varianceToEdgeDb + 3,
       varianceDb: res.varianceToEdgeDb,
-      uniformityDb: Math.abs(res.varianceToEdgeDb + 3) / 2, // Approximate
+      uniformityDb: Math.abs(res.varianceToEdgeDb + 3) / 2,
       splMaxTapDb: res.splDirectMaxTapDb,
+      splSingleSpeakerDb: res.splDirectSelectedTapDb,
       backgroundNoiseDb: res.backgroundNoiseDb ?? 0,
       targetSplDb: res.targetSplDb ?? 0,
       signalToNoiseRatio: res.signalToNoiseRatio ?? 0,
       headroomDb: res.headroomDb ?? 0,
+      requiredTapWatts: 0,
+      recommendedTapWatts: res.ampPowerSelectedTapW,
+      selectedTapWatts: res.ampPowerSelectedTapW,
+      tapMode: "manual",
+      powerValidation: "✓ OK",
+      powerPercentage: 0,
       ampPowerSelectedTapW: res.ampPowerSelectedTapW,
       ampPowerMaxTapW: res.ampPowerMaxTapW,
       subwoofersRecommended: res.subwoofersRequired ?? 0,
@@ -557,7 +636,6 @@ export function getRecommendations(
     };
   });
 
-  // Find best score
   const validRecs = recommendations.filter((r) => r.score > 0);
   if (validRecs.length > 0) {
     validRecs.sort((a, b) => b.score - a.score);

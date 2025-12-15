@@ -53,16 +53,33 @@ export interface ProgramMaterial {
 // SPEAKER TYPES
 // ============================================================
 
+export interface FrequencyRange {
+  low3dB: number;      // -3dB low frequency (Hz)
+  high3dB: number;     // -3dB high frequency (Hz)
+  low10dB: number;     // -10dB low frequency (Hz)
+  high10dB: number;    // -10dB high frequency (Hz)
+}
+
+export interface PowerCapacity {
+  programWatts: number;   // Continuous program power
+  pinkNoiseWatts: number; // Continuous pink noise power
+}
+
 export interface ProSpeakerSpecs {
   id: string;
   name: string;
   description?: string;
-  sensitivityDb: number; // 1W/1m
-  ratedMaxSplDb: number; // max SPL at 1m
+  sensitivityDb: number;       // 1W/1m (2.83V sensitivity)
+  ratedMaxSplDb: number;       // max SPL at 1m (average)
+  peakSplDb?: number;          // peak SPL at 1m
   maxTapWatts: number;
   tapsWatts: number[];
-  dispersionAngleDeg: number; // Total conical dispersion angle in degrees
-  type?: 'coaxial' | 'woofer';
+  dispersionAngleDeg: number;  // Nominal coverage angle in degrees
+  directivityQ?: number;       // Directivity factor Q
+  directivityDI?: number;      // Directivity index in dB
+  frequencyRange?: FrequencyRange;
+  powerCapacity?: PowerCapacity;
+  type?: 'coaxial' | 'woofer' | 'pendant';  // Added pendant type
 }
 
 // ============================================================
@@ -126,6 +143,9 @@ export interface SubwooferPositionOverride {
 // ZONE TYPES
 // ============================================================
 
+/** Tap selection mode: auto uses CSV-calculated recommended tap */
+export type TapMode = "auto" | "manual";
+
 export interface Zone {
   id: string;
   name: string;
@@ -136,7 +156,9 @@ export interface Zone {
 
   // Zone-specific settings
   speakerId: string;
-  tapWatts: number;
+  tapWatts: number;               // Manual tap setting (used when tapMode="manual")
+  tapMode?: TapMode;              // "auto" (default) or "manual" - controls whether to use recommended tap
+  pendantOffsetFt?: number;       // Pendant drop distance in feet (0 for ceiling speakers)
 
   // Subwoofer settings (optional - "none" means no subwoofer)
   subwooferId?: string;           // undefined or "none" = no subwoofer
@@ -208,34 +230,46 @@ export interface ZoneResults {
   totalSpeakers: number;
   speakerPlacements: SpeakerPlacement[];
 
-  // Coverage
+  // Coverage (CSV fields)
   spacingFt: number;
   edgeFromLengthFt: number;
   edgeFromWidthFt: number;
+  listenerDistanceFt: number;         // CSV: distance from speaker to ear
+  coverageDiameterFt: number;         // CSV: coverage width at ear level
+  coverageAreaSqFt: number;           // CSV: floor area covered by one speaker
+  layoutValid: boolean;               // CSV: layout validation result
+  layoutValidationMessage: string;    // CSV: validation message
 
-  // SPL
-  splDirectDb: number;
+  // SPL (CSV fields)
+  splDirectDb: number;                // CSV: SPL Single Speaker
   splAtEdgeDb: number;
-  splAtOverlapDb: number;  // SPL at overlap point (with speaker summation)
+  splAtOverlapDb: number;             // SPL at overlap point (with speaker summation)
   varianceDb: number;
-  uniformityDb: number;    // ± dB uniformity (accounts for summation)
-  splMaxTapDb: number;
+  uniformityDb: number;               // ± dB uniformity (accounts for summation)
+  splMaxTapDb: number;                // CSV: Max SPL Total
+  splSingleSpeakerDb: number;         // CSV: SPL from single speaker at distance
 
-  // Signal-to-noise
-  backgroundNoiseDb: number;
-  targetSplDb: number;
-  signalToNoiseRatio: number; // dB above noise floor
-  headroomDb: number; // Available headroom above target
+  // Signal-to-noise (CSV fields)
+  backgroundNoiseDb: number;          // CSV: Ambient Noise
+  targetSplDb: number;                // CSV: Target SPL
+  signalToNoiseRatio: number;         // CSV: Signal-to-Noise Ratio
+  headroomDb: number;                 // CSV: SPL Headroom
 
-  // Power
+  // Power (CSV fields)
+  requiredTapWatts: number;           // CSV: Required Tap Setting (exact)
+  recommendedTapWatts: number;        // CSV: Recommended Tap (with headroom + cap)
+  selectedTapWatts: number;           // Actual tap used (auto or manual)
+  tapMode: "auto" | "manual";         // Which mode is active
+  powerValidation: string;            // CSV: Power Validation message
+  powerPercentage: number;            // Percentage of max power
   ampPowerSelectedTapW: number;
   ampPowerMaxTapW: number;
 
   // Subwoofer results
-  subwoofersRecommended: number;       // Calculated recommended quantity
-  subwoofersSelected: number;          // User-selected or calculated
-  subwooferAmpPowerW: number;          // Total subwoofer amp power (for 70V/100V)
-  subwooferModel?: string;             // Name of selected subwoofer
+  subwoofersRecommended: number;      // Calculated recommended quantity
+  subwoofersSelected: number;         // User-selected or calculated
+  subwooferAmpPowerW: number;         // Total subwoofer amp power (for 70V/100V)
+  subwooferModel?: string;            // Name of selected subwoofer
   
   // Legacy field (kept for compatibility)
   subwoofersRequired: number;
